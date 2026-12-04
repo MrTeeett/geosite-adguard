@@ -1,0 +1,54 @@
+name: Update DNS blocklists
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - update.py
+      - licenses/**
+      - .github/workflows/update.yml
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-dns-blocklists
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Generate the lists
+        run: |
+          sudo systemd-run --scope \
+            -p MemoryMax=2G -p MemorySwapMax=0 -p TasksMax=64 -- python3 -B -c '
+          import os, pathlib, sys
+          group = pathlib.Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
+          limit = pathlib.Path("/sys/fs/cgroup" + group, "memory.max").read_text().strip()
+          if limit != "2147483648":
+              sys.exit("Cannot verify the 2 GiB process-tree memory limit")
+          print("Process-tree memory limit: " + limit + " bytes", flush=True)
+          os.execvp("python3", ["python3", "-B", "update.py"])
+            '
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=(
+            filters/geosite-ads.txt filters/trackers.txt filters/lite.txt
+            filters/medium.txt filters/high.txt filters/full.txt
+          )
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          tag="filters-$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          title="DNS filters $(date -u '+%Y-%m-%d %H:%M UTC')"
+          gh release create "$tag" "${files[@]}" --draft --target "$GITHUB_SHA" \
+            --title "$title" --notes 'Automatically generated DNS blocklists.'
+          gh release edit "$tag" --draft=false --latest
